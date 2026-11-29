@@ -386,6 +386,25 @@ body{background:var(--paper);color:var(--ink);font:var(--t-ui);font-weight:400;-
   .cr-add-variety{font:var(--t-meta);border:none;background:none;cursor:pointer;color:var(--steel);
     padding:.25rem 0}
   .cr-add-variety:hover{text-decoration:underline}
+  /* Mixed varieties (planting dialog) */
+  .ap-mix-toggle{background:none;border:0;padding:4px 0 0;color:var(--ok);font:inherit;font-size:12px;cursor:pointer;text-align:left}
+  .ap-mix-toggle:hover{text-decoration:underline}
+  .ap-mix{margin:10px 0 4px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--paper-2)}
+  .ap-mix-head{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:13px}
+  .ap-mix-head #apMixTotal{color:var(--ink-2,#6b675e);font-size:12px}
+  .ap-mix-head #apMixTotal.bad{color:var(--clay,#b5523b)}
+  .ap-mix-head .btn-ghost{margin-left:auto}
+  .ap-mix-row{display:grid;grid-template-columns:minmax(140px,1fr) 78px auto 28px;gap:8px;align-items:center;padding:4px 0}
+  .ap-mix-row input[type=text]{width:100%;min-width:0}
+  .ap-mix-pct{display:flex;align-items:center;gap:3px}.ap-mix-pct input{width:56px}
+  .ap-mix-beds{display:flex;flex-wrap:wrap;gap:4px}
+  .ap-mix-bed{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:999px;padding:2px 8px;font-size:11.5px;cursor:pointer}
+  .ap-mix-bed[aria-pressed=true]{background:var(--ok);border-color:var(--ok);color:var(--paper)}
+  .ap-mix-del{background:none;border:0;color:var(--ink-2,#6b675e);font-size:16px;cursor:pointer}
+  @media (max-width:700px){.ap-mix-row{grid-template-columns:1fr 78px 28px}.ap-mix-beds{grid-column:1/-1}}
+  .var-mix-badge{display:inline-flex;align-items:center;gap:2px;margin-left:4px;vertical-align:middle}
+  .var-mix-badge i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.85}
+  .var-mix-badge i:nth-child(2){opacity:.6}.var-mix-badge i:nth-child(3){opacity:.35}
   .cr-empty{font:var(--t-ui);padding:1.3rem .75rem;color:var(--ink-2);}
   /* ---- Beds tab ---- */
   .bd-blockrow td{font:var(--t-label);letter-spacing:.08em;text-transform:uppercase;
@@ -7936,8 +7955,9 @@ body{background:var(--paper);color:var(--ink);font:var(--t-ui);font-weight:400;-
         <!-- PLANTING: the essentials, timing and notes -->
         <div class="ap2-pane" id="apPane-planting" role="tabpanel">
           <div class="ap2-grid3">
-            <label class="ap-field"><span>Variety</span>
-              <select id="apVariety"></select></label>
+            <div class="ap-field"><span>Variety</span>
+              <select id="apVariety" aria-label="Variety"></select>
+              <button type="button" class="ap-mix-toggle" id="apMixToggle">+ Mixed varieties</button></div>
             <div class="ap-field"><span>Method</span>
               <div class="seg ap2-toggle" id="apMethod">
                 <button type="button" data-method="direct" aria-pressed="true">Direct seed</button>
@@ -7979,6 +7999,15 @@ body{background:var(--paper);color:var(--ink);font:var(--t-ui);font-weight:400;-
             </label>
             <label class="ap-field" id="apGroupWrap"><span>Succession group</span>
               <input type="text" id="apGroup" placeholder="optional"></label>
+          </div>
+          <!-- Mixed varieties: one planting, several varieties. Each gets a share (%) and/or the
+               beds of this planting it's in. Hidden until "+ Mixed varieties" is pressed. -->
+          <div class="ap-mix" id="apMix" hidden>
+            <div class="ap-mix-head"><b>Varieties in this planting</b><span id="apMixTotal"></span>
+              <button type="button" class="btn-ghost" id="apMixOff">Single variety</button></div>
+            <div id="apMixRows"></div>
+            <button type="button" class="ap-mix-toggle" id="apMixAdd">+ Add variety</button>
+            <datalist id="apMixList"></datalist>
           </div>
           <div id="apBedWarn"></div>
           <div id="apBedSuggestList" class="ap-bed-suggest-list ap2-suggest"></div>
@@ -8817,7 +8846,12 @@ async function loadAll(opts){
       id:p.id,
       cropId:(p.fields[F.pl_crop]||[])[0],
       crop: data.crops[(p.fields[F.pl_crop]||[])[0]] || "—",
-      variety:p.fields[F.pl_var]||"", status:p.fields[F.pl_status]||"", notes:p.fields[F.pl_notes]||"",
+      // Mixed plantings: `variety` is the display label ("3 varieties"); the real names live in
+      // varietyMix (and joined in varietyNames) — see PlannerShared.parseVarietyMix.
+      varietyMix:PlannerShared.parseVarietyMix(p.fields[F.pl_varMix]),
+      varietyNames:p.fields[F.pl_var]||"",
+      variety:PlannerShared.varietyLabel(PlannerShared.parseVarietyMix(p.fields[F.pl_varMix]), p.fields[F.pl_var]),
+      status:p.fields[F.pl_status]||"", notes:p.fields[F.pl_notes]||"",
       sow:p.fields[F.pl_sow], tp:p.fields[F.pl_tp],
       h1:p.fields[F.pl_h1], h2:p.fields[F.pl_h2],
       sowStart:num(p.fields[F.pl_sowStart]), tpStart:num(p.fields[F.pl_tpStart]),
@@ -12329,7 +12363,7 @@ function cmDrawBlockBars(grid, beds, plantings){
       const reasonTxt=(typeof tlBehindReason==="function" && tlBehindReason(p)) || "Behind schedule";
       warnBadge=`<span class="cm-bar-warnmark" title="${esc(reasonTxt)}">!</span>`;
     }
-    bar.title=`${p.crop}${p.variety?" "+p.variety:""}  ·  ${fmt(groundStart)} – ${fmt(p.h2||p.h1)}`
+    bar.title=`${p.crop}${p.variety?" "+p.variety:""}${varMixTitle(p)}  ·  ${fmt(groundStart)} – ${fmt(p.h2||p.h1)}`
       + (bedCount>1?`  ·  ${bedCount} beds`:"") + (bar.title2||"")
       + (isBehind?`\n\nBehind schedule`:"")
       + (p.failed?`\n\n✕ Crop failure${p.failureDate?" · "+fmt(p.failureDate):""}`:"")
@@ -16484,6 +16518,13 @@ function tlXToISO(x,b){
   const days=Math.max(0,Math.min(b.days,x/TL_DAY));
   return dateToISO(new Date(b.start.getTime()+days*86400000));
 }
+// Mixed-variety planting helpers (see apMix*): badge, tooltip lines, and the panel list.
+function varMixBadge(){ return `<span class="var-mix-badge" title="Mixed varieties" aria-hidden="true"><i></i><i></i><i></i></span>`; }
+function varMixBedNames(v){ return (v.bedIds||[]).map(id=>(data.beds.find(b=>b.id===id)||{}).name).filter(Boolean); }
+function varMixLine(v){ const bn=varMixBedNames(v); return v.name+(v.pct!=null?` ${v.pct}%`:"")+(bn.length?` (${bn.join(", ")})`:""); }
+function varMixTitle(p){ return (p.varietyMix||[]).length ? "\n"+p.varietyMix.map(v=>"  • "+varMixLine(v)).join("\n") : ""; }
+function varMixPanelHtml(p){ const m=p.varietyMix||[]; if(!m.length) return "";
+  return `<div class="sect-h">Varieties</div><div class="tl-varmix">${m.map(v=>`<div class="kv"><span class="k">${esc(v.name)}</span><span class="v">${[v.pct!=null?v.pct+"%":"", varMixBedNames(v).join(", ")].filter(Boolean).join(" · ")||"—"}</span></div>`).join("")}</div>`; }
 function bedNameOf(p){ return (data.beds.find(x=>x.id===p.bedIds[0])||{}).name; }
 // A planting is "behind" when its next lifecycle milestone's own due date has already passed and
 // the Status field hasn't been ticked on to match — the same stepper rule the job panel's task
@@ -16725,7 +16766,7 @@ function tlAddBar(rowEl,orig,b){
     bar.appendChild(seg);
   }
   const behind=tlIsBehind(p);
-  bar.title=`${p.crop}${p.variety?" · "+p.variety:""}\n${p.group?"Group "+tlGroupPos(p)+"\n":""}${p.status||"—"} · bed ${bedNameOf(p)||"unassigned"}\n`
+  bar.title=`${p.crop}${p.variety?" · "+p.variety:""}${varMixTitle(p)}\n${p.group?"Group "+tlGroupPos(p)+"\n":""}${p.status||"—"} · bed ${bedNameOf(p)||"unassigned"}\n`
     +`Sow ${fmt(p.sow)}${p.tp?"  ·  TP "+fmt(p.tp):""}\nHarvest ${fmt(p.h1)} – ${fmt(p.h2)}`
     +(behind?"\n⚠ Behind schedule":"")
     +(p.failed?`\n✕ Crop failure${p.failureDate?" · "+fmt(p.failureDate):""}`:"");
@@ -17522,7 +17563,7 @@ function tlRenderPanel(p, panel, closeFn, opts){
   const tabBtn=(id,label)=>`<button type="button" role="tab" class="tl-tab${tab===id?" on":""}" data-tltab="${id}" aria-selected="${tab===id}">${label}</button>`;
   let body="";
   if(tab==="overview"){
-    body=tasksHtml
+    body=varMixPanelHtml(p)+tasksHtml
       +(openJobs.length?`<div class="tl-due"><div class="tl-due-h"><span>Due next</span><button type="button" class="tl-linkbtn" data-tltab="tasks">${Math.min(2,openJobs.length)} of ${openJobs.length} ›</button></div>`
         +`<div class="tl-qa">${openJobs.slice(0,2).map(i=>i.html).join("")}</div></div>`:"")
       +tlFertigationHtml(p)
@@ -17540,7 +17581,7 @@ function tlRenderPanel(p, panel, closeFn, opts){
     <div class="tl-panel-head tl-head-b">
       <div class="tl-panel-title">
         <span class="tl-panel-crop">${esc(p.crop||"Crop")}</span>
-        ${p.variety?`<span class="tl-panel-variety">${esc(p.variety)}</span>`:""}
+        ${p.variety?`<span class="tl-panel-variety">${esc(p.variety)}${(p.varietyMix||[]).length?varMixBadge():""}</span>`:""}
       </div>
       <button type="button" class="tl-panel-x" title="Close" aria-label="Close">✕</button>
     </div>
@@ -18065,6 +18106,87 @@ function apVarietyText(){
   if(v==="__custom__") return sel.dataset.customText||"";
   if(!v || v==="__add__") return "";
   const vr=data.varietiesById[v]; return vr?vr.name:"";
+}
+// ---- Mixed varieties (user 2026-11-30): one planting, several varieties. Each row has a name,
+// an optional % of the planting, and optionally which of the planting's beds it's in. Saved as
+// the "Variety mix" jsonb column; Variety itself then holds the names joined " / ".
+let apMixOn=false, apMixRowsData=[];
+function apMixBeds(){
+  const v=$ap("apBed").value; if(!v) return [];
+  // edit: the dropdown only shows the first bed, so keep the planting's other beds too
+  if(apMode==="edit" && apEditPlanting && (apEditPlanting.bedIds||[])[0]===v) return apEditPlanting.bedIds.slice();
+  return [v];
+}
+function apMixSet(list){
+  apMixRowsData=(list||[]).map(v=>({name:v.name||"", pct:v.pct??null, bedIds:(v.bedIds||[]).slice()}));
+  apMixOn=apMixRowsData.length>0;
+  apMixRender();
+}
+function apMixStart(){
+  // seed the first row from whatever single variety was picked
+  const first=apVarietyText();
+  apMixSet([{name:first,pct:null,bedIds:[]},{name:"",pct:null,bedIds:[]}]);
+  const inp=$ap("apMixRows").querySelector(first?'.ap-mix-row:nth-child(2) input[type=text]':'input[type=text]');
+  if(inp) inp.focus();
+}
+function apMixRender(){
+  const wrap=$ap("apMix"); if(!wrap) return;
+  wrap.hidden=!apMixOn;
+  $ap("apMixToggle").hidden=apMixOn;
+  $ap("apVariety").disabled=apMixOn;
+  if(!apMixOn) return;
+  $ap("apMixList").innerHTML=(data.varietiesByCrop[apCropId]||[]).map(v=>`<option value="${esc(v.name)}">`).join("");
+  const beds=apMixBeds(), bedName=id=>(data.beds.find(b=>b.id===id)||{}).name||"?";
+  $ap("apMixRows").innerHTML=apMixRowsData.map((r,i)=>`<div class="ap-mix-row" data-i="${i}">
+    <input type="text" list="apMixList" placeholder="Variety name" value="${esc(r.name)}" data-k="name" aria-label="Variety ${i+1}">
+    <span class="ap-mix-pct"><input type="number" min="0" max="100" step="1" placeholder="—" value="${r.pct??""}" data-k="pct" aria-label="Share of planting">%</span>
+    ${beds.length>1?`<span class="ap-mix-beds" title="Which beds of this planting it's in (none = spread across all)">${beds.map(b=>`<button type="button" class="ap-mix-bed" data-bed="${b}" aria-pressed="${r.bedIds.includes(b)}">${esc(bedName(b))}</button>`).join("")}</span>`:"<span></span>"}
+    <button type="button" class="ap-mix-del" data-del="${i}" aria-label="Remove variety" title="Remove">×</button>
+  </div>`).join("");
+  apMixTotal();
+}
+function apMixTotal(){
+  const pcts=apMixRowsData.map(r=>r.pct).filter(x=>x!=null&&!isNaN(x));
+  const el=$ap("apMixTotal");
+  if(!pcts.length){ el.textContent=""; el.classList.remove("bad"); return; }
+  const t=pcts.reduce((a,b)=>a+b,0);
+  el.textContent=`${+t.toFixed(1)}% allocated`; el.classList.toggle("bad", Math.abs(t-100)>0.5);
+}
+// null = not a mix (fewer than 2 named rows)
+function apMixValue(){
+  if(!apMixOn) return null;
+  const beds=new Set(apMixBeds());
+  const out=apMixRowsData.map(r=>({name:r.name.trim(), pct:(r.pct==null||isNaN(r.pct))?null:+r.pct,
+    bedIds:r.bedIds.filter(b=>beds.has(b))})).filter(r=>r.name);
+  return out.length>=2 ? out : null;
+}
+// Variety text to save: the mix's names joined, else the single dropdown's value.
+function apVarKey(){ return JSON.stringify([apVarietySaveText(), apMixValue()]); }
+function apVarietySaveText(){ const m=apMixValue(); return m ? m.map(r=>r.name).join(" / ") : apVarietyText(); }
+function apMixInit(){
+  $ap("apMixToggle").addEventListener("click", apMixStart);
+  $ap("apMixAdd").addEventListener("click", ()=>{ apMixRowsData.push({name:"",pct:null,bedIds:[]}); apMixRender();
+    const ins=$ap("apMixRows").querySelectorAll('input[type=text]'); ins[ins.length-1].focus(); });
+  $ap("apMixOff").addEventListener("click", ()=>{
+    const first=(apMixRowsData.find(r=>r.name.trim())||{}).name||"";
+    apMixSet([]);
+    if(first) apFillVarieties(apCropId, first);
+  });
+  $ap("apMixRows").addEventListener("input", e=>{
+    const row=e.target.closest(".ap-mix-row"); if(!row) return;
+    const r=apMixRowsData[+row.dataset.i], k=e.target.dataset.k;
+    if(k==="name") r.name=e.target.value;
+    if(k==="pct"){ r.pct=e.target.value===""?null:+e.target.value; apMixTotal(); }
+  });
+  $ap("apMixRows").addEventListener("click", e=>{
+    const del=e.target.closest("[data-del]");
+    if(del){ apMixRowsData.splice(+del.dataset.del,1); if(!apMixRowsData.length) apMixOn=false; apMixRender(); return; }
+    const bb=e.target.closest(".ap-mix-bed"); if(!bb) return;
+    const r=apMixRowsData[+bb.closest(".ap-mix-row").dataset.i], b=bb.dataset.bed;
+    r.bedIds = r.bedIds.includes(b) ? r.bedIds.filter(x=>x!==b) : r.bedIds.concat(b);
+    bb.setAttribute("aria-pressed", r.bedIds.includes(b));
+  });
+  $ap("apBed").addEventListener("change", ()=>{ if(apMixOn) apMixRender(); });
 }
 // Effective timing defaults: variety override where set, else the crop's own default.
 function apMergedDefaults(cropId, varietyId){
@@ -19000,6 +19122,7 @@ function apSelectCrop(cropId){
   $ap("apCreate").textContent="Create";
   // reset + prefill
   apFillVarieties(cropId, "");   // Generic (crop-only defaults) selected by default
+  apMixSet([]);
   $ap("apGroup").value="";
   $ap("apCount").value="1";
   apStatusVal="Planned";
@@ -19035,7 +19158,8 @@ function apOpenEdit(p){
   // fill from the planting
   apStatusVal = p.status || "Planned";
   apFillBeds(); $ap("apBed").value = p.bedIds && p.bedIds[0] ? p.bedIds[0] : "";
-  apFillVarieties(p.cropId, p.variety||"");
+  apFillVarieties(p.cropId, (p.varietyMix&&p.varietyMix.length)?"":(p.variety||""));
+  apMixSet(p.varietyMix||[]);
   $ap("apGroup").value=p.group||"";
   $ap("apBm").value = p.bm ?? "";
   $ap("apNotes").value = p.notes || "";
@@ -19103,7 +19227,8 @@ function tlPrefillApFromPlanting(p){
   apMode="create"; apEditPlanting=null; apEditMembers=[]; apCropId=p.cropId;
   apStatusVal="Planned";
   apFillBeds(); $ap("apBed").value = p.bedIds && p.bedIds[0] ? p.bedIds[0] : "";
-  apFillVarieties(p.cropId, p.variety||"");
+  apFillVarieties(p.cropId, (p.varietyMix&&p.varietyMix.length)?"":(p.variety||""));
+  apMixSet(p.varietyMix||[]);
   $ap("apBm").value = p.bm ?? "";
   $ap("apNotes").value = "";
   $ap("apRows").value = p.rows ?? "";
@@ -19198,7 +19323,7 @@ function tlOpenSuccessionModal(p){
 }
 function apSnapshot(){
   apInitial={
-    variety:apVarietyText(), statusVal:apStatusVal, method:apMethod(),
+    variety:apVarKey(), statusVal:apStatusVal, method:apMethod(),
     bedId:$ap("apBed").value, bm:$ap("apBm").value, group:$ap("apGroup").value,
     nursery:$ap("apNursery").value, dtm:$ap("apDtm").value, window:$ap("apWindow").value,
     sow:$ap("apSow").value, tp:$ap("apTp").value, h1:$ap("apH1").value, h2:$ap("apH2").value,
@@ -19341,7 +19466,7 @@ async function apDoCreate(){
   const count=Math.max(1,parseInt($ap("apCount").value)||1);
   const gap=parseInt($ap("apGap").value)||0;
   const method=apMethod();
-  const variety=apVarietyText();
+  const variety=apVarietySaveText(), varMix=apMixValue();
   const status="Planned";   // new plantings are always "yet to happen"
   const bedId=$ap("apBed").value;
   const bmRaw=$ap("apBm").value; const bm=bmRaw===""?null:(+bmRaw);
@@ -19398,6 +19523,7 @@ async function apDoCreate(){
     f[F.pl_crop]=[apCropId];
     if(bedId) f[F.pl_bed]=[bedId];
     if(variety) f[F.pl_var]=variety;
+    if(varMix) f[F.pl_varMix]=varMix;
     if(status) f[F.pl_status]=status;
     f[F.pl_sow]=sow_i;
     if(method==="transplant" && tp_i) f[F.pl_tp]=tp_i;
@@ -19506,9 +19632,11 @@ async function apDoSave(){
     // adding successions needs a group to tie them together — same default name apDoCreate uses
     if(extra>0 && !$ap("apGroup").value.trim()) $ap("apGroup").value=`${p.crop||"Crop"} · ${sow}`;
     const f={};
-    f[F.pl_var]=apVarietyText();
+    f[F.pl_var]=apVarietySaveText();
+    f[F.pl_varMix]=apMixValue();
     f[F.pl_status]=apStatusVal;
-    f[F.pl_bed]=bedVal?[bedVal]:[];
+    // keep a multi-bed planting's other beds when the (first-bed-only) dropdown is unchanged
+    f[F.pl_bed]=bedVal?((p.bedIds||[])[0]===bedVal?p.bedIds.slice():[bedVal]):[];
     f[F.pl_group]=$ap("apGroup").value.trim();
     f[F.pl_sow]=sow;
     f[F.pl_tp]=(method==="transplant" && $ap("apTp").value)?$ap("apTp").value:null;
@@ -19560,7 +19688,7 @@ async function apDoSave(){
     const nur=nurStr===""?null:parseInt(nurStr), dtm=dtmStr===""?null:parseInt(dtmStr), win=winStr===""?null:parseInt(winStr);
     apEditMembers.forEach(m=>{
       const f={};
-      if(changedVar) f[F.pl_var]=apVarietyText();
+      if(changedVar){ f[F.pl_var]=apVarietySaveText(); f[F.pl_varMix]=apMixValue(); }
       if(changedStatus) f[F.pl_status]=apStatusVal;
       if(changedBed) f[F.pl_bed]=bedVal?[bedVal]:[];
       if(changedBm) f[F.pl_bm]=(bm!=null && !isNaN(bm))?bm:null;
@@ -19623,7 +19751,7 @@ async function apDoSave(){
 }
 function currentVal(k){
   if(k==="method") return apMethod();
-  if(k==="variety") return apVarietyText();
+  if(k==="variety") return apVarKey();
   if(k==="pottingUp") return apPottingUpVal();
   const map={bedId:"apBed",bm:"apBm",group:"apGroup",
     rows:"apRows",rowSpacing:"apRowSpacing",plantSpacing:"apPlantSpacing",
@@ -19669,6 +19797,7 @@ $ap("apScopeWrap").querySelectorAll("button").forEach(b=>b.addEventListener("cli
 $ap("apCropSearch").addEventListener("input",e=>apRenderCropList(e.target.value));
 $ap("apMethod").querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{ apSetMethod(b.dataset.method); apCascadeFromSow(); }));
 $ap("apVariety").addEventListener("change",apOnVarietyChange);
+apMixInit();
 $ap("apCount").addEventListener("input",()=>{ apRenderStrip(); apRenderExtras(); apRenderTabSubs(); });
 $ap("apGap").addEventListener("input",()=>{ apRenderStrip(); apRenderExtras(); });
 [["apCountLess",-1],["apCountMore",1]].forEach(([id,step])=>$ap(id).addEventListener("click",()=>{

@@ -186,6 +186,9 @@
       pt_opsid:"Ops Task ID",
       pt_block:"Block",   // optional block a task attaches to (whole-block job)
       pt_bed:"Bed",   // optional bed a task attaches to when it isn't tied to a planting
+      // Variety mix: optional jsonb list [{name, pct, bedIds}] for one planting holding several
+      // varieties (user 2026-11-30). When it has 2+ entries, Variety holds the names joined " / ".
+      pl_varMix:"Variety mix",
       pl_crop:"Crop", pl_bed:"Bed", pl_var:"Variety", pl_status:"Status", pl_bm:"Bed metres", pl_notes:"Notes",
       pl_sow:"Sow date", pl_tp:"Transplant date", pl_h1:"First harvest", pl_h2:"Last harvest",
       // Crop failure (drought, disease, pest, etc.) — distinct from Finished, which means it was
@@ -2246,13 +2249,32 @@
     })).sort((a,b)=>a.name.localeCompare(b.name));
   }
 
+  // Variety mix → clean list. Only meaningful with 2+ named entries; anything less is a plain
+  // single-variety planting. pct is a share of the planting (0-100) or null; bedIds a subset of
+  // the planting's own beds, or [] for "spread across all of them".
+  function parseVarietyMix(raw){
+    let a=raw;
+    if(typeof a==="string"){ try{ a=JSON.parse(a); }catch(e){ a=null; } }
+    if(!Array.isArray(a)) return [];
+    const out=a.map(v=>({
+      name:String((v&&v.name)||"").trim(),
+      pct:(v&&v.pct!=null&&v.pct!=="")?+v.pct:null,
+      bedIds:Array.isArray(v&&v.bedIds)?v.bedIds.filter(Boolean):[],
+    })).filter(v=>v.name);
+    return out.length>=2 ? out : [];
+  }
+  // What a planting shows where its variety goes: "3 varieties" for a mix, else the variety text.
+  function varietyLabel(mix, text){ return mix && mix.length>=2 ? `${mix.length} varieties` : (text||""); }
+
   function parsePlantings(plantingRecords, cropsMap){
     const F=CFG.f;
     return plantingRecords.map(p=>({
       id:p.id,
       cropId:(p.fields[F.pl_crop]||[])[0],
       crop: cropsMap[(p.fields[F.pl_crop]||[])[0]] || "—",
-      variety:p.fields[F.pl_var]||"", status:p.fields[F.pl_status]||"", notes:p.fields[F.pl_notes]||"",
+      varietyMix:parseVarietyMix(p.fields[F.pl_varMix]),
+      varietyNames:p.fields[F.pl_var]||"",
+      variety:varietyLabel(parseVarietyMix(p.fields[F.pl_varMix]), p.fields[F.pl_var]), status:p.fields[F.pl_status]||"", notes:p.fields[F.pl_notes]||"",
       sow:p.fields[F.pl_sow], tp:p.fields[F.pl_tp],
       h1:p.fields[F.pl_h1], h2:p.fields[F.pl_h2],
       sowStart:num(p.fields[F.pl_sowStart]), tpStart:num(p.fields[F.pl_tpStart]),
@@ -4037,7 +4059,7 @@
   }
 
   return {
-    CFG, num, PG_TABLES, AT_ID_TO_PG,
+    CFG, num, PG_TABLES, AT_ID_TO_PG, parseVarietyMix, varietyLabel,
     IRRIG_DEFAULTS, SOIL_TYPES, soilAWC,
     parseBlocks, parseWeatherObs, indexWeatherByDate, parseIrrigationEvents, parseIrrigSettings,
     blockForBed, blockMatch, irrigSpecFor, irrigSpecsFor, irrigSystemsFor, irrigRunTime,
