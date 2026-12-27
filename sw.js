@@ -1,8 +1,7 @@
-const CACHE_NAME = "roseberry-shell-v231";
+const CACHE_NAME = "roseberry-shell-v232";
 const SHELL_FILES = [
   "./roseberry-planner.html",
   "./spray.html",
-  "./spray.webmanifest",
   "./planner-shared.js",
   "./manifest.json",
   "./icons/icon-192.png",
@@ -25,10 +24,11 @@ self.addEventListener("install", (event) => {
   );
 });
 
+// The spray app (/roseberry-spray/) keeps its own cache on this site, so only clear the planner's old ones.
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((names) =>
-      Promise.all(names.filter((n) => n !== CACHE_NAME).map((n) => caches.delete(n)))
+      Promise.all(names.filter((n) => n.startsWith("roseberry-shell-") && n !== CACHE_NAME).map((n) => caches.delete(n)))
     ).then(() => self.clients.claim())
   );
 });
