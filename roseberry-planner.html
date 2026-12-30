@@ -3370,6 +3370,14 @@ body{background:var(--paper);color:var(--ink);font:var(--t-ui);font-weight:400;-
   #apModal .ap2-stepper input::-webkit-inner-spin-button,#apModal .ap2-stepper input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
   #apModal #apGap{width:4.4rem;text-align:center;padding-left:0;padding-right:0}
   .ap2-bedrow{display:flex;gap:.5rem}
+  /* Number of beds: stepper, the extra beds it runs on into, and how the metres fall across them. */
+  .ap2-beds{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .6rem;grid-column:1/-1}
+  .ap2-beds>.ap-x-lbl{flex:0 0 auto}
+  .ap2-beds-extra{display:contents}
+  #apModal .ap2-beds-extra select{width:auto;flex:0 0 auto}
+  .ap2-beds-note{font:var(--t-meta);color:var(--ink-2)}
+  .ap2-beds-clash{flex:1 1 100%;font:var(--t-meta);color:var(--amber)}
+  .ap2-stepper button:disabled{opacity:.4;cursor:default}
   .ap2-bedrow select{flex:1 1 auto;min-width:0}
   .ap2-bedrow .btn-ghost{font:var(--t-meta);flex:0 0 auto;padding:.4rem .8rem;}
   #apBedSuggestList:empty,#apBedWarn:empty{display:none}
@@ -3536,6 +3544,7 @@ body{background:var(--paper);color:var(--ink);font:var(--t-ui);font-weight:400;-
     #apModal .ap-card{padding:1.1rem 1rem 1rem}
     #apStep2{height:calc(92vh - 2.2rem)}
     .ap2-grid3{grid-template-columns:1fr}
+    #apBedsRow{order:1} #apGroupWrap{order:2}   /* stacked: keep the beds up by Bed and Bed metres */
     .ap2-head{flex-wrap:wrap}
     .ap2-head .seg{order:3;flex:1 1 100%}
     .ap2-jobshead{flex-direction:column;align-items:stretch}
@@ -7999,6 +8008,17 @@ body{background:var(--paper);color:var(--ink);font:var(--t-ui);font-weight:400;-
             </label>
             <label class="ap-field" id="apGroupWrap"><span>Succession group</span>
               <input type="text" id="apGroup" placeholder="optional"></label>
+            <div class="ap2-beds" id="apBedsRow">
+              <span class="ap-x-lbl">Number of beds</span>
+              <div class="ap2-stepper">
+                <button type="button" id="apBedsLess" aria-label="One bed fewer">−</button>
+                <input type="number" id="apBedsN" min="1" step="1" value="1" aria-label="Number of beds">
+                <button type="button" id="apBedsMore" aria-label="One bed more">+</button>
+              </div>
+              <span class="ap2-beds-extra" id="apBedsExtra"></span>
+              <span class="ap2-beds-note" id="apBedsNote"></span>
+              <div class="ap2-beds-clash" id="apBedsClash" hidden></div>
+            </div>
           </div>
           <!-- Mixed varieties: one planting, several varieties. Each gets a share (%) and/or the
                beds of this planting it's in. Hidden until "+ Mixed varieties" is pressed. -->
@@ -11978,7 +11998,7 @@ function znExpandFresh(zoneId){
   apOpen();
   apSelectCrop(cropId);
   // seed from the zone, then let the dialog's own cascade recompute every downstream date
-  if(z.bedId) $ap("apBed").value = z.bedId;
+  if(z.bedId) apSetBeds([z.bedId]);
   if(z.m!=null) $ap("apBm").value = z.m;
   $ap("apSow").value = todayISO();
   apCascadeFromSow();
@@ -18096,6 +18116,121 @@ function apFillBeds(){
   });
   if(keep) s.value=keep;   // the list is rebuilt whenever crop/dates change; don't lose the pick
 }
+// ---- Number of beds (user 2026-12-30). A planting's Bed column is a list and Bed metres is its
+// total across them (see bedShares); #apBed holds the first bed and apExtraBeds the rest. With no
+// bed picked yet the count only multiplies the metres, and fills in real beds once one is picked.
+let apExtraBeds=[], apBedN=1, apBedsWere=[];
+function apBeds(){ const v=$ap("apBed").value; return v ? [v,...apExtraBeds] : []; }
+function apSetBeds(ids){
+  ids=(ids||[]).filter(Boolean);
+  $ap("apBed").value=ids[0]||"";
+  apExtraBeds=ids.slice(1); apBedN=Math.max(1,ids.length); apBedsWere=apBeds();
+}
+// The bed a run carries on into: the next one along the block after the last, or once the block
+// ends, the one before the first.
+function apNextBed(ids){
+  const all=data.beds||[], last=all.find(b=>b.id===ids[ids.length-1]), first=all.find(b=>b.id===ids[0]);
+  if(!last || !first) return null;
+  const rowOf=b=>bedGroups()[b.block||"—"]||[], free=b=>!ids.includes(b.id);
+  const r1=rowOf(last), r2=rowOf(first);
+  const nx=r1.slice(r1.indexOf(last)+1).find(free) || r2.slice(0,r2.indexOf(first)).reverse().find(free);
+  return nx ? nx.id : null;
+}
+function apBedRun(ids,n){
+  const out=ids.slice(0,n);
+  while(out.length<n){ const nx=apNextBed(out); if(!nx) break; out.push(nx); }
+  return out;
+}
+// Total length of the beds, or null if none are picked or a length isn't recorded.
+function apBedsLen(ids){
+  let t=0;
+  for(const id of ids){ const b=(data.beds||[]).find(x=>x.id===id); if(!b || !(b.len>0)) return null; t+=Number(b.len); }
+  return ids.length ? t : null;
+}
+// Carry the metres over to a different set of beds in proportion: full beds stay full, half beds half.
+function apBedsRescale(was, wasN, now, nowN){
+  const a=apBedsLen(was), b=apBedsLen(now), inp=$ap("apBm"), bm=parseFloat(inp.value);
+  let v=null;
+  if(!(bm>0)) v=b;                                                // nothing typed: fill the beds
+  else if(a!=null && b!=null) v = bm>a+0.001 ? Math.min(bm,b) : bm*b/a;   // was over-long: let the new beds take it
+  else v=bm*nowN/wasN;
+  if(v==null) return;
+  inp.value=Math.round(v*10)/10;
+  inp.dispatchEvent(new Event("input",{bubbles:true}));
+}
+function apSetBedCount(n){
+  n=Math.max(1,Math.min(99,Math.round(n)||1));
+  const was=apBeds(), wasN=was.length||apBedN;
+  if(was.length){ const run=apBedRun(was,n); apExtraBeds=run.slice(1); n=run.length; }
+  apBedN=n; apBedsWere=apBeds();
+  if(n!==wasN) apBedsRescale(was,wasN,apBedsWere,n);
+  apBedsChanged();
+}
+function apBedsChanged(){ if(apMixOn) apMixRender(); apUpdateSummarySidebar(); apScheduleSuggestBeds(); }
+// A different first bed: the run starts again from there, same number of beds.
+function apFirstBedChanged(){
+  const v=$ap("apBed").value, was=apBedsWere, n=apBedN;
+  apExtraBeds = v ? apBedRun([v],n).slice(1) : [];
+  apBedsWere=apBeds();
+  if(!v) return;
+  apBedN=apBedsWere.length;
+  if(n>1) apBedsRescale(was,n,apBedsWere,apBedN);
+  apUpdateTarpVis();
+}
+// Beds that already have something else growing then, with no room left for this planting's share.
+function apBedClashes(){
+  const ids=apBeds(); if(ids.length<2) return [];
+  const w=apWindow();
+  if(apMethod()==="transplant" && $ap("apTp").value) w.s=new Date($ap("apTp").value);   // not in the bed until then
+  const sh=PlannerShared.bedShares(data,{bm:parseFloat($ap("apBm").value)||null,bedIds:ids});
+  return ids.map(id=>{
+    const bed=(data.beds||[]).find(b=>b.id===id); if(!bed) return "";
+    const others=(data.plantingsActive||[]).filter(o=>{
+      if((apMode==="edit" && apEditPlanting && o.id===apEditPlanting.id) || !(o.bedIds||[]).includes(id)) return false;
+      const ow=planWindow(o), gs=PlannerShared.cuGroundStart(o);
+      if(gs) ow.s=new Date(gs);
+      return windowsOverlap(w,ow);
+    });
+    if(!others.length) return "";
+    const len=Number(bed.len)||0;
+    const used=others.reduce((t,o)=>{ const m=PlannerShared.bedShare(data,o,id); return t+(m!=null?m:len); },0);
+    return used+(sh[id]??len)>len+BED_FIT_SLACK ? `${bed.name} has ${[...new Set(others.map(cmPlName))].join(", ")} then` : "";
+  }).filter(Boolean);
+}
+function apRenderBeds(){
+  const ids=apBeds(), n=ids.length||apBedN, inp=$ap("apBedsN");
+  if(document.activeElement!==inp) inp.value=n;
+  $ap("apBedsLess").disabled=n<=1;
+  $ap("apBedsMore").disabled=ids.length>0 && !apNextBed(ids);
+  const box=$ap("apBedsExtra"); box.innerHTML="";
+  ids.slice(1).forEach((id,i)=>{
+    const s=document.createElement("select"); s.innerHTML=$ap("apBed").innerHTML; s.options[0].remove();
+    s.setAttribute("aria-label","Bed "+(i+2)); s.dataset.i=i;
+    [...s.options].forEach(o=>{ o.disabled = o.value!==id && ids.includes(o.value); });
+    s.value=id; box.appendChild(s);
+  });
+  const bm=parseFloat($ap("apBm").value);
+  let note="";
+  if(ids.length>1 && bm>0){
+    const sh=PlannerShared.bedShares(data,{bm,bedIds:ids}), v=ids.map(id=>sh[id]);
+    note = v.every(x=>x===v[0]) ? `${v[0]} m in each` : ids.map(id=>`${cmBedsName([id])} ${sh[id]} m`).join(" · ");
+  }else if(!ids.length && n>1) note="Pick a bed and the ones after it are filled in";
+  $ap("apBedsNote").textContent=note;
+  const cl=apBedClashes(), c=$ap("apBedsClash");
+  c.hidden=!cl.length; c.textContent=cl.length?"⚠ "+cl.join(" · "):"";
+}
+function apBedsInit(){
+  $ap("apBed").addEventListener("change",apFirstBedChanged);   // before the listeners that read apBeds()
+  $ap("apBedsLess").addEventListener("click",()=>apSetBedCount((apBeds().length||apBedN)-1));
+  $ap("apBedsMore").addEventListener("click",()=>apSetBedCount((apBeds().length||apBedN)+1));
+  $ap("apBedsN").addEventListener("change",e=>{ apSetBedCount(+e.target.value); e.target.value=apBeds().length||apBedN; });
+  $ap("apBedsExtra").addEventListener("change",e=>{
+    const was=apBeds();
+    apExtraBeds[+e.target.dataset.i]=e.target.value; apBedsWere=apBeds();
+    apBedsRescale(was,was.length,apBedsWere,apBedsWere.length);
+    apBedsChanged();
+  });
+}
 // ---- Variety dropdown: options are this crop's saved varieties (data.varietiesByCrop), plus
 // "Generic" (no specific variety) and "+ Add new variety…". Plantings still store the variety
 // as plain text (pl_var, unchanged), so an existing planting's text that doesn't match any saved
@@ -18128,12 +18263,7 @@ function apVarietyText(){
 // an optional % of the planting, and optionally which of the planting's beds it's in. Saved as
 // the "Variety mix" jsonb column; Variety itself then holds the names joined " / ".
 let apMixOn=false, apMixRowsData=[];
-function apMixBeds(){
-  const v=$ap("apBed").value; if(!v) return [];
-  // edit: the dropdown only shows the first bed, so keep the planting's other beds too
-  if(apMode==="edit" && apEditPlanting && (apEditPlanting.bedIds||[])[0]===v) return apEditPlanting.bedIds.slice();
-  return [v];
-}
+function apMixBeds(){ return apBeds(); }
 function apMixSet(list){
   apMixRowsData=(list||[]).map(v=>({name:v.name||"", pct:v.pct??null, bedIds:(v.bedIds||[]).slice()}));
   apMixOn=apMixRowsData.length>0;
@@ -18343,15 +18473,12 @@ function apShowTab(){
 }
 function apShort(iso){ if(!iso) return ""; const d=isoToDate(iso); return d.getDate()+" "+TL_MON[d.getMonth()]; }
 function apDay(iso){ return iso ? ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][isoToDate(iso).getDay()]+" "+apShort(iso) : ""; }
-function apBedName(){
-  const s=$ap("apBed");
-  return s.value ? (s.options[s.selectedIndex]?.textContent||"").replace(/^⚠\s*/,"") : "";
-}
+function apBedName(){ const ids=apBeds(); return ids.length ? cmBedsName(ids) : ""; }
 // Edit mode's subtitle: "Transplant · Bed C19 · 20 m · 2 of 4 in Bro-Win26".
 function apRenderHeadMeta(){
   if(apMode!=="edit" || apEditScope!=="single" || !apEditPlanting) return;
   const p=apEditPlanting, bed=apBedName(), bm=$ap("apBm").value;
-  const bits=[apMethod()==="transplant"?"Transplant":"Direct seed", bed?"Bed "+bed:"No bed yet"];
+  const bits=[apMethod()==="transplant"?"Transplant":"Direct seed", bed?(apBeds().length>1?"Beds ":"Bed ")+bed:"No bed yet"];
   if(bm) bits.push(bm+" m");
   let s=bits.join(" · ");
   if(p.group && apEditMembers.length>1){
@@ -18893,9 +19020,10 @@ async function apAddMissingJob(x){
 // ---- Kept under its old name: every field listener and filler in this dialog already calls it.
 // Redraws everything derived from the form: bed issues, the tab summaries and each tab's cards.
 function apUpdateSummarySidebar(){
-  const bedSel=$ap("apBed"), bedName=apBedName();
-  const conflicts=apBedConflicts(bedSel.value);
-  $ap("apBedWarn").innerHTML = conflicts.length
+  apRenderBeds();
+  $ap("apBedWarn").innerHTML = apBeds().map(id=>{
+    const conflicts=apBedConflicts(id), bedName=cmBedsName([id]);
+    return conflicts.length
     ? `<div class="ap-bedwarn${conflicts.some(i=>i.severity==="Avoid")?" ap-bedwarn-avoid":""}">`
       + `<div class="ap-bedwarn-h">⚠ ${esc(bedName)} — ${conflicts.length===1?"known issue":conflicts.length+" known issues"}</div>`
       + conflicts.map(i=>
@@ -18903,6 +19031,7 @@ function apUpdateSummarySidebar(){
           + `<strong>${esc(i.type||"Issue")}</strong>${i.notes?" — "+esc(i.notes.split("\n")[0]):""}</div>`).join("")
       + `<div class="ap-bedwarn-foot">You can still plant here.</div></div>`
     : "";
+  }).join("");
   apRenderHeadMeta();
   apRenderCropTags();
   apRenderBedViz();
@@ -19065,7 +19194,7 @@ function apScheduleSuggestBeds(){ clearTimeout(apSuggestDebounce); apSuggestDebo
 function apCollectSuggestInput(){
   return {
     cropId: apCropId,
-    bm: $ap("apBm").value===""?null:(+$ap("apBm").value),
+    bm: $ap("apBm").value===""?null:(+$ap("apBm").value)/(apBeds().length||apBedN),   // it ranks single beds
     sow: $ap("apSow").value || "",
     h1: $ap("apH1").value || "",
     h2: $ap("apH2").value || "",
@@ -19144,7 +19273,7 @@ function apSelectCrop(cropId){
   $ap("apCount").value="1";
   apStatusVal="Planned";
   $ap("apClimate").checked = loadClimatePref();
-  apFillBeds(); $ap("apBed").value=apPresetBedId;   // apFillBeds preserves the selection, so reset it here
+  apFillBeds(); apSetBeds([apPresetBedId]);   // apFillBeds preserves the selection, so reset it here
   $ap("apBm").value = "";
   $ap("apSow").value = todayISO();
   $ap("apTp").value=""; $ap("apH1").value=""; $ap("apH2").value="";
@@ -19174,7 +19303,7 @@ function apOpenEdit(p){
   $ap("apScopeWrap").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed", b.dataset.scope==="single"?"true":"false"));
   // fill from the planting
   apStatusVal = p.status || "Planned";
-  apFillBeds(); $ap("apBed").value = p.bedIds && p.bedIds[0] ? p.bedIds[0] : "";
+  apFillBeds(); apSetBeds(p.bedIds);
   apFillVarieties(p.cropId, (p.varietyMix&&p.varietyMix.length)?"":(p.variety||""));
   apMixSet(p.varietyMix||[]);
   $ap("apGroup").value=p.group||"";
@@ -19243,7 +19372,7 @@ function apOpenEdit(p){
 function tlPrefillApFromPlanting(p){
   apMode="create"; apEditPlanting=null; apEditMembers=[]; apCropId=p.cropId;
   apStatusVal="Planned";
-  apFillBeds(); $ap("apBed").value = p.bedIds && p.bedIds[0] ? p.bedIds[0] : "";
+  apFillBeds(); apSetBeds(p.bedIds);
   apFillVarieties(p.cropId, (p.varietyMix&&p.varietyMix.length)?"":(p.variety||""));
   apMixSet(p.varietyMix||[]);
   $ap("apBm").value = p.bm ?? "";
@@ -19341,7 +19470,7 @@ function tlOpenSuccessionModal(p){
 function apSnapshot(){
   apInitial={
     variety:apVarKey(), statusVal:apStatusVal, method:apMethod(),
-    bedId:$ap("apBed").value, bm:$ap("apBm").value, group:$ap("apGroup").value,
+    bedId:apBeds().join(","), bm:$ap("apBm").value, group:$ap("apGroup").value,
     nursery:$ap("apNursery").value, dtm:$ap("apDtm").value, window:$ap("apWindow").value,
     sow:$ap("apSow").value, tp:$ap("apTp").value, h1:$ap("apH1").value, h2:$ap("apH2").value,
     sowActual:$ap("apSowActual").value, tpActual:$ap("apTpActual").value,
@@ -19360,7 +19489,7 @@ function apSnapshot(){
 function apUpdateTarpVis(){
   const on=$ap("apTarp").checked, hint=$ap("apTarpHint");
   $ap("apTarpWeeks").disabled=!on;
-  const h2=$ap("apH2").value || $ap("apH1").value, bed=apBedName();
+  const h2=$ap("apH2").value || $ap("apH1").value, bed=cmBedsName(apBeds().slice(0,1)).replace("unassigned","");   // the tarp goes on the first bed only
   if(!h2){ hint.textContent = on ? "Set a last harvest date first" : ""; return; }
   const r=on ? apTarpRange(h2) : null;
   hint.textContent = r ? (bed ? `${bed} free from ${apShort(r.end)}` : `${apShort(r.start)} → ${apShort(r.end)}`)
@@ -19485,13 +19614,14 @@ async function apDoCreate(){
   if(!apCropId){ msg.textContent="Pick a crop first."; return; }
   const sow=$ap("apSow").value;
   if(!sow){ msg.textContent="A sow date is required."; return; }
-  if(!apConfirmBedIssues($ap("apBed").value)) return;
+  const bedIds=apBeds();
+  if(!bedIds.every(apConfirmBedIssues)) return;
   const count=Math.max(1,parseInt($ap("apCount").value)||1);
   const gap=parseInt($ap("apGap").value)||0;
   const method=apMethod();
   const variety=apVarietySaveText(), varMix=apMixValue();
   const status="Planned";   // new plantings are always "yet to happen"
-  const bedId=$ap("apBed").value;
+  const bedId=bedIds[0]||"";
   const bmRaw=$ap("apBm").value; const bm=bmRaw===""?null:(+bmRaw);
   const tp=$ap("apTp").value, h1=$ap("apH1").value, h2=$ap("apH2").value;
   let group=$ap("apGroup").value.trim();
@@ -19544,7 +19674,7 @@ async function apDoCreate(){
       h2_i = h2?isoAddDays(h2,off):"";
     }
     f[F.pl_crop]=[apCropId];
-    if(bedId) f[F.pl_bed]=[bedId];
+    if(bedIds.length) f[F.pl_bed]=bedIds.slice();
     if(variety) f[F.pl_var]=variety;
     if(varMix) f[F.pl_varMix]=varMix;
     if(status) f[F.pl_status]=status;
@@ -19640,8 +19770,8 @@ async function apDoSave(){
   const msg=$ap("apMsg"); msg.textContent=""; msg.style.color="var(--clay)";
   const F=CFG.f;
   const method=apMethod();
-  const bedVal=$ap("apBed").value;      // "" = unassigned
-  if(!apConfirmBedIssues(bedVal)) return;
+  const bedIds=apBeds();      // [] = unassigned
+  if(!bedIds.every(apConfirmBedIssues)) return;
   const bmRaw=$ap("apBm").value; const bm=bmRaw===""?null:(+bmRaw);
   const btn=$ap("apCreate");
   const extra = apEditScope==="single" ? apSuccCount()-1 : 0;   // "Save + add N more"
@@ -19658,8 +19788,7 @@ async function apDoSave(){
     f[F.pl_var]=apVarietySaveText();
     f[F.pl_varMix]=apMixValue();
     f[F.pl_status]=apStatusVal;
-    // keep a multi-bed planting's other beds when the (first-bed-only) dropdown is unchanged
-    f[F.pl_bed]=bedVal?((p.bedIds||[])[0]===bedVal?p.bedIds.slice():[bedVal]):[];
+    f[F.pl_bed]=bedIds.slice();
     f[F.pl_group]=$ap("apGroup").value.trim();
     f[F.pl_sow]=sow;
     f[F.pl_tp]=(method==="transplant" && $ap("apTp").value)?$ap("apTp").value:null;
@@ -19713,7 +19842,7 @@ async function apDoSave(){
       const f={};
       if(changedVar){ f[F.pl_var]=apVarietySaveText(); f[F.pl_varMix]=apMixValue(); }
       if(changedStatus) f[F.pl_status]=apStatusVal;
-      if(changedBed) f[F.pl_bed]=bedVal?[bedVal]:[];
+      if(changedBed) f[F.pl_bed]=bedIds.slice();
       if(changedBm) f[F.pl_bm]=(bm!=null && !isNaN(bm))?bm:null;
       if(changedRows) f[F.pl_rows]=$ap("apRows").value===""?null:(+$ap("apRows").value);
       if(changedRowSpacing) f[F.pl_rowSpacing]=$ap("apRowSpacing").value===""?null:(+$ap("apRowSpacing").value);
@@ -19776,7 +19905,8 @@ function currentVal(k){
   if(k==="method") return apMethod();
   if(k==="variety") return apVarKey();
   if(k==="pottingUp") return apPottingUpVal();
-  const map={bedId:"apBed",bm:"apBm",group:"apGroup",
+  if(k==="bedId") return apBeds().join(",");
+  const map={bm:"apBm",group:"apGroup",
     rows:"apRows",rowSpacing:"apRowSpacing",plantSpacing:"apPlantSpacing",
     seeder:"apSeeder",harvestUnit:"apHarvestUnit",plantsPerUnit:"apPlantsPerUnit",price:"apPrice",yield:"apYield",pickEvery:"apPickEvery",perPick:"apPerPick",
     ...Object.fromEntries(AP_SEED_FIELDS.map(([id,k])=>[k,id])),
@@ -19820,6 +19950,7 @@ $ap("apScopeWrap").querySelectorAll("button").forEach(b=>b.addEventListener("cli
 $ap("apCropSearch").addEventListener("input",e=>apRenderCropList(e.target.value));
 $ap("apMethod").querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{ apSetMethod(b.dataset.method); apCascadeFromSow(); }));
 $ap("apVariety").addEventListener("change",apOnVarietyChange);
+apBedsInit();
 apMixInit();
 $ap("apCount").addEventListener("input",()=>{ apRenderStrip(); apRenderExtras(); apRenderTabSubs(); });
 $ap("apGap").addEventListener("input",()=>{ apRenderStrip(); apRenderExtras(); });
@@ -19845,7 +19976,7 @@ $ap("apBm").addEventListener("input",()=>{ apUpdateRowsSummary(); apUpdateHarves
 // action, not a stored choice distinct from the bed-metres value itself.
 $ap("apBmPreset").addEventListener("change",e=>{
   const v=e.target.value; if(v===""){ return; }
-  $ap("apBm").value=v;
+  $ap("apBm").value=Math.round(v*(apBeds().length||apBedN)*10)/10;   // the sizes are per bed, the box is the total
   $ap("apBm").dispatchEvent(new Event("input",{bubbles:true}));
   e.target.value="";
 });
@@ -19893,7 +20024,7 @@ function apTextNumbers(root){
     el.type="text"; el.inputMode=dec?"decimal":"numeric"; el.dataset.num=dec?"dec":"int"; el.autocomplete="off";
     el.dataset.step=dec ? "1" : step;                     // a price nudges by whole dollars, not cents
     if(el.hasAttribute("min")) el.dataset.min=el.getAttribute("min");
-    if(el.id==="apCount") return;                         // has its own − / + buttons
+    if(el.closest(".ap2-stepper")) return;                // has its own − / + buttons
     const wrap=document.createElement("span"); wrap.className="ap2-num";
     el.parentNode.insertBefore(wrap, el); wrap.appendChild(el);
     wrap.insertAdjacentHTML("beforeend",
