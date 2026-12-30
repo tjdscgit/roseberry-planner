@@ -7920,7 +7920,7 @@ body{background:var(--paper);color:var(--ink);font:var(--t-ui);font-weight:400;-
       <div id="apStep1">
         <button class="ap-x" id="apClose1" title="Close">✕</button>
         <div class="ap-head">Add planting(s)</div>
-        <div class="ap-sub">Start by selecting your crop</div>
+        <div class="ap-sub" id="apStep1Sub">Start by selecting your crop</div>
         <input type="text" id="apCropSearch" placeholder="Search crops…" autocomplete="off" spellcheck="false">
         <div class="ap-crop-list" id="apCropList"></div>
       </div>
@@ -10465,9 +10465,25 @@ function fmScreenToWorld(clientX,clientY){
     t.classList.add("show");
     clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"), 2200);
   }
-  wrap.addEventListener("contextmenu",e=>{ if(fmIsPhone()) e.preventDefault(); });
+  // Right-click (desktop): a small menu to add a planting, on that bed when there is one under the
+  // pointer. A touch long-press also fires contextmenu, so only a mouse/trackpad gets the menu.
+  const isMac=/Mac/.test(navigator.platform||"");
+  const isMenuPress=e=>e.pointerType!=="touch" && (e.button===2 || (isMac && e.button===0 && e.ctrlKey));
+  let lastPointerType="mouse";
+  wrap.addEventListener("contextmenu",e=>{
+    if(fmIsPhone()){ e.preventDefault(); return; }
+    if(lastPointerType==="touch") return;
+    e.preventDefault();
+    if(pts.size || fmInfraMode) return;   // mid-drag, or placing a point/line
+    // Everything under the pointer, not just the top element: the "!" badge sits over its bed.
+    const id=document.elementsFromPoint(e.clientX,e.clientY).filter(el=>wrap.contains(el)).map(bedFrom).find(Boolean);
+    const bed=id && data.beds.find(b=>b.id===id);
+    nwShowMenu(e, bed?`Bed ${bed.name}`:"", "Add planting", ()=>apOpen(bed?bed.id:""));
+  });
 
   wrap.addEventListener("pointerdown",e=>{
+    lastPointerType=e.pointerType;
+    if(isMenuPress(e)) return;   // the right-click menu's press: not a pan, and mustn't open the bed panel
     wrap.setPointerCapture(e.pointerId);pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(pts.size>1){ moved=true; cancelHold(); }
     if(pts.size===1){
@@ -10555,6 +10571,7 @@ function fmScreenToWorld(clientX,clientY){
     view.tx+=dx;view.ty+=dy;lastX=e.clientX;lastY=e.clientY;applyView();
   });
   function up(e){
+    if(!pts.has(e.pointerId)) return;   // a press that pointerdown ignored (right-click)
     const wasCancel=e.type==="pointercancel";
     cancelHold(); holdStart=null;
     pts.delete(e.pointerId);if(pts.size<2)pinchD=0;
@@ -10606,7 +10623,7 @@ function fmScreenToWorld(clientX,clientY){
   }
   wrap.addEventListener("pointerup",up);wrap.addEventListener("pointercancel",up);
 
-  wrap.addEventListener("wheel",e=>{e.preventDefault();
+  wrap.addEventListener("wheel",e=>{e.preventDefault(); nwHide();
     const f=e.deltaY<0?1.12:1/1.12;zoomAt(e.clientX,e.clientY,f);},{passive:false});
 
   function zoomAt(cx,cy,f){
@@ -19127,7 +19144,7 @@ function apSelectCrop(cropId){
   $ap("apCount").value="1";
   apStatusVal="Planned";
   $ap("apClimate").checked = loadClimatePref();
-  apFillBeds(); $ap("apBed").value="";   // apFillBeds preserves the selection, so clear it here
+  apFillBeds(); $ap("apBed").value=apPresetBedId;   // apFillBeds preserves the selection, so reset it here
   $ap("apBm").value = "";
   $ap("apSow").value = todayISO();
   $ap("apTp").value=""; $ap("apH1").value=""; $ap("apH2").value="";
@@ -19424,8 +19441,14 @@ function apSetScope(scope){
   apRenderHeadMeta();
   apUpdateSummarySidebar();
 }
-function apOpen(){
+// bedId (optional): the bed it was opened from (Farm map right-click). Held until a crop is picked,
+// because apSelectCrop resets the form; survives Back → another crop, and is dropped on close.
+let apPresetBedId="";
+function apOpen(bedId){
   apMode="create"; apEditPlanting=null; apEditMembers=[];
+  const bed=bedId ? (data.beds||[]).find(b=>b.id===bedId) : null;
+  apPresetBedId=bed ? bed.id : "";
+  $ap("apStep1Sub").textContent = bed ? `Bed ${bed.name} · start by selecting your crop` : "Start by selecting your crop";
   $ap("apStep2").style.display="none";
   $ap("apStep1").style.display="block";
   $ap("apCropSearch").value="";
@@ -19433,7 +19456,7 @@ function apOpen(){
   $ap("apModal").classList.add("open");
   setTimeout(()=>$ap("apCropSearch").focus(),30);
 }
-function apClose(){ $ap("apModal").classList.remove("open"); if(POPOUT) window.close(); }
+function apClose(){ apPresetBedId=""; $ap("apModal").classList.remove("open"); if(POPOUT) window.close(); }
 function apPopOut(){
   if(apMode!=="edit" || !apEditPlanting) return;
   const id=apEditPlanting.id, scope=apEditScope;
@@ -37482,19 +37505,24 @@ function nwOpen(view, opts){
 }
 let nwMenu = null;
 function nwHide(){ if(nwMenu){ nwMenu.remove(); nwMenu = null; } }
-const NW_TARGET = ".navrow[data-view], .railbtn[data-rail]";
-document.addEventListener("contextmenu", e => {
-  const el = e.target.closest(NW_TARGET); if(!el) return;
-  const view = nwViewOf(el); if(!view || !VIEW_RAIL[view]) return;
-  e.preventDefault(); nwHide();
+// One-item right-click menu at the pointer, with an optional heading. Shared with the Farm map.
+function nwShowMenu(e, label, text, run){
+  nwHide();
   nwMenu = document.createElement("div");
   nwMenu.className = "nw-menu";
-  nwMenu.innerHTML = `<button type="button">Open in new window</button>`;
-  nwMenu.firstChild.onclick = () => { nwHide(); nwOpen(view); };
+  nwMenu.innerHTML = (label ? `<div class="tl-ctx-label">${esc(label)}</div>` : "") + `<button type="button">${esc(text)}</button>`;
+  nwMenu.querySelector("button").onclick = () => { nwHide(); run(); };
   document.body.appendChild(nwMenu);
   const r = nwMenu.getBoundingClientRect();
   nwMenu.style.left = Math.min(e.clientX, innerWidth - r.width - 8) + "px";
   nwMenu.style.top  = Math.min(e.clientY, innerHeight - r.height - 8) + "px";
+}
+const NW_TARGET = ".navrow[data-view], .railbtn[data-rail]";
+document.addEventListener("contextmenu", e => {
+  const el = e.target.closest(NW_TARGET); if(!el) return;
+  const view = nwViewOf(el); if(!view || !VIEW_RAIL[view]) return;
+  e.preventDefault();
+  nwShowMenu(e, "", "Open in new window", () => nwOpen(view));
 });
 document.addEventListener("pointerdown", e => { if(nwMenu && !nwMenu.contains(e.target)) nwHide(); }, true);
 document.addEventListener("keydown", e => { if(e.key === "Escape") nwHide(); });
