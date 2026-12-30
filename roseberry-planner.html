@@ -916,6 +916,15 @@ body{background:var(--paper);color:var(--ink);font:var(--t-ui);font-weight:400;-
   .nw-menu button{font:var(--t-meta);display:block;width:100%;text-align:left;border:none;background:none;color:var(--ink);
     padding:8px 10px;border-radius:6px;cursor:pointer}
   .nw-menu button:hover{background:var(--hover)}
+  .nw-menu{max-height:calc(100vh - 16px);overflow-y:auto}
+  /* Farm map bed menu: a planting's name, then its milestones as tick rows */
+  .nw-menu .fm-mhead{font:var(--t-meta);display:flex;gap:12px;justify-content:space-between;padding:6px 10px 4px}
+  .nw-menu .fm-mhead span{color:var(--ink-2)}
+  .nw-menu button.fm-ms{display:flex;align-items:center;gap:8px}
+  .fm-ms .bx{flex:none;width:16px;height:16px;border:1px solid var(--line-2);border-radius:4px;text-align:center;font-size:12px;line-height:14px}
+  .fm-ms[aria-checked="true"] .bx{background:var(--ok);border-color:var(--ok);color:var(--ok-ink)}
+  .fm-ms .wh{margin-left:auto;padding-left:16px;color:var(--ink-2);white-space:nowrap}
+  .fm-ms.late .wh{color:var(--amber)}
 
   /* ---- Crop Map ---- */
   #view-cropmap.active{display:flex;flex-direction:column}
@@ -10398,6 +10407,77 @@ function showBanner(){
   b.innerHTML=`<button onclick="this.parentNode.style.display='none'">dismiss</button>`+msgs.join("<br>");
 }
 
+/* ---------- Farm map right-click menu on a bed (desktop) ---------- */
+// Which plantings the menu lists: what's in the ground now (the share that was clicked first), then
+// anything planned/seeded that is overdue a step, or failing that just the next one coming.
+function fmMenuPlantings(b, focusPid){
+  const now=(b.plantings||[]).slice().sort((a,c)=>(c.id===focusPid)-(a.id===focusPid));
+  const coming=(data.plantingsActive||[])
+    .filter(p=>(p.bedIds||[]).includes(b.id) && !p.failed && (p.status==="Planned"||p.status==="Seeded"))
+    .sort((a,c)=>String(a.tp||a.sow||"").localeCompare(String(c.tp||c.sow||"")));
+  const late=coming.filter(tlIsBehind);
+  return now.concat(late.length?late:coming.slice(0,1));
+}
+// The step last reached (ticked, so a mis-tick can be undone) and every step still to come. Earlier
+// steps are locked by the stepper rule anyway (buildMilestonePatch), so they're left out.
+function fmMenuStepsHTML(p){
+  const cur=statusRank(p.status), today=todayISO();
+  return apLifecycle(p.tp?"transplant":"direct").filter(t=>statusRank(t.stage)>=cur)
+    .slice(0, p.status==="Planned"?1:undefined).map(t=>{   // nothing done yet: only its first step
+    const done=statusRank(t.stage)===cur, actual=p[{sow:"sowActual",tp:"tpActual",h1:"h1Actual",h2:"h2Actual"}[t.df]];
+    const due=p[t.df], late=!done && due && String(due)<today;
+    const when=done ? (actual?"Done "+fmt(actual):"Done") : due ? (late?"Was due ":"Due ")+fmt(due) : "";
+    return `<button type="button" role="menuitemcheckbox" aria-checked="${done}" class="fm-ms${late?" late":""}" data-pid="${esc(p.id)}" data-df="${t.df}">`
+      +`<span class="bx" aria-hidden="true">${done?"✓":""}</span><span>${esc(t.label)}</span><span class="wh">${when}</span></button>`;
+  }).join("");
+}
+function fmShowBedMenu(e, bed, focusPid){
+  // Listed once, up front: ticking "Finished" takes a crop off the bed, and it has to stay in the
+  // open menu so that tick can be undone.
+  const pids=fmMenuPlantings(bed, focusPid).map(p=>p.id);
+  const tarp=tarpOnBedAt(bed.id);
+  const html=()=>pids.map(pid=>{
+      const p=(data.plantings||[]).find(x=>x.id===pid); if(!p) return "";
+      const n=(p.bedIds||[]).length;
+      return `<div class="fm-mhead"><b>${esc(p.crop)}${p.variety?" · "+esc(p.variety):""}</b>${n>1?`<span>on ${n} beds</span>`:""}</div>`
+        +fmMenuStepsHTML(p)
+        +`<button type="button" data-act="details" data-pid="${esc(pid)}">Planting details</button>`
+        +`<button type="button" data-act="edit" data-pid="${esc(pid)}">Edit planting</button><div class="tl-ctx-sep"></div>`;
+    }).join("")
+    +`<button type="button" data-act="add">Add planting</button><button type="button" data-act="job">Add job</button>`
+    +`<button type="button" data-act="spray">Log a spray</button><button type="button" data-act="tarp">${tarp?"Edit tarp":"Add tarp"}</button>`;
+  const head=`<div class="tl-ctx-label">Bed ${esc(bed.name)}</div>`;
+  const menu=nwOpenMenu(e, head+html());
+  let busy=false;
+  menu.onclick=async ev=>{
+    const btn=ev.target.closest("button"); if(!btn || busy) return;
+    const {act,pid,df}=btn.dataset, p=pid && (data.plantings||[]).find(x=>x.id===pid);
+    if(df){
+      if(!p) return;
+      // Ticking or unticking a direct sowing opens the seeder-settings dialog/question: get out of its way.
+      if(df==="sow" && !p.tp) nwHide();
+      const redraw=()=>{
+        if(nwMenu===menu) menu.innerHTML=head+html();
+        rebuildDerived(); layoutAndDraw({keepView:true});
+      };
+      busy=true;
+      const saving=wkToggleMilestone(pid, df);
+      setTimeout(redraw);               // show the tick straight away, not after the save
+      try{ await saving; }finally{ busy=false; redraw(); }
+      fmClosePlantingPanel();
+      if(selectedBed && document.getElementById("panel").classList.contains("open")) selectBed(selectedBed);
+      return;
+    }
+    nwHide();
+    if(act==="details" && p) fmOpenPlantingPanel(bed.id, pid);
+    else if(act==="edit" && p) apOpenEdit(p);
+    else if(act==="add") apOpen(bed.id);
+    else if(act==="job") wkTaskOpen(null, {due:todayISO(), linkType:"bed", linkId:bed.id});
+    else if(act==="spray"){ sprayOpen(); sprayAddBed(bed.id); }
+    else if(act==="tarp") trpOpenEditor(tarp, tarp?undefined:{bedId:bed.id});
+  };
+}
+
 /* ---------- Pan / zoom (+ block-drag / satellite-drag in Farm map) ---------- */
 function fmScreenToWorld(clientX,clientY){
   const wrap=document.getElementById("mapWrap");
@@ -10485,8 +10565,8 @@ function fmScreenToWorld(clientX,clientY){
     t.classList.add("show");
     clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"), 2200);
   }
-  // Right-click (desktop): a small menu to add a planting, on that bed when there is one under the
-  // pointer. A touch long-press also fires contextmenu, so only a mouse/trackpad gets the menu.
+  // Right-click (desktop): on a bed, its milestones to tick off plus the bed's own actions (see
+  // fmShowBedMenu); anywhere else, just Add planting. A touch long-press also fires contextmenu, so only a mouse/trackpad gets the menu.
   const isMac=/Mac/.test(navigator.platform||"");
   const isMenuPress=e=>e.pointerType!=="touch" && (e.button===2 || (isMac && e.button===0 && e.ctrlKey));
   let lastPointerType="mouse";
@@ -10496,9 +10576,11 @@ function fmScreenToWorld(clientX,clientY){
     e.preventDefault();
     if(pts.size || fmInfraMode) return;   // mid-drag, or placing a point/line
     // Everything under the pointer, not just the top element: the "!" badge sits over its bed.
-    const id=document.elementsFromPoint(e.clientX,e.clientY).filter(el=>wrap.contains(el)).map(bedFrom).find(Boolean);
+    const under=document.elementsFromPoint(e.clientX,e.clientY).filter(el=>wrap.contains(el));
+    const id=under.map(bedFrom).find(Boolean);
     const bed=id && data.beds.find(b=>b.id===id);
-    nwShowMenu(e, bed?`Bed ${bed.name}`:"", "Add planting", ()=>apOpen(bed?bed.id:""));
+    if(bed) fmShowBedMenu(e, bed, under.map(el=>el.dataset.planting||el.dataset.seg).find(Boolean));
+    else nwShowMenu(e, "", "Add planting", ()=>apOpen());
   });
 
   wrap.addEventListener("pointerdown",e=>{
@@ -37636,17 +37718,21 @@ function nwOpen(view, opts){
 }
 let nwMenu = null;
 function nwHide(){ if(nwMenu){ nwMenu.remove(); nwMenu = null; } }
-// One-item right-click menu at the pointer, with an optional heading. Shared with the Farm map.
-function nwShowMenu(e, label, text, run){
+// Right-click menu at the pointer, kept on screen. Shared with the Farm map (fmShowBedMenu).
+function nwOpenMenu(e, html){
   nwHide();
   nwMenu = document.createElement("div");
   nwMenu.className = "nw-menu";
-  nwMenu.innerHTML = (label ? `<div class="tl-ctx-label">${esc(label)}</div>` : "") + `<button type="button">${esc(text)}</button>`;
-  nwMenu.querySelector("button").onclick = () => { nwHide(); run(); };
+  nwMenu.innerHTML = html;
   document.body.appendChild(nwMenu);
   const r = nwMenu.getBoundingClientRect();
   nwMenu.style.left = Math.min(e.clientX, innerWidth - r.width - 8) + "px";
-  nwMenu.style.top  = Math.min(e.clientY, innerHeight - r.height - 8) + "px";
+  nwMenu.style.top  = Math.max(8, Math.min(e.clientY, innerHeight - r.height - 8)) + "px";
+  return nwMenu;
+}
+function nwShowMenu(e, label, text, run){
+  const m = nwOpenMenu(e, (label ? `<div class="tl-ctx-label">${esc(label)}</div>` : "") + `<button type="button">${esc(text)}</button>`);
+  m.querySelector("button").onclick = () => { nwHide(); run(); };
 }
 const NW_TARGET = ".navrow[data-view], .railbtn[data-rail]";
 document.addEventListener("contextmenu", e => {
