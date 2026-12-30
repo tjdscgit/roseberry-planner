@@ -1,4 +1,4 @@
-const CACHE_NAME = "roseberry-shell-v234";
+const CACHE_NAME = "roseberry-shell-v235";
 const SHELL_FILES = [
   "./roseberry-planner.html",
   "./spray.html",
